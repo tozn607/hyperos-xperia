@@ -1,0 +1,6 @@
+id=apollo_compat
+name=Sony Xperia XZ2 Compact (apollo) Compatibility
+version=1.0
+author=tozn
+description=Boot-minimal SDM845 ARMv8.2-A ISA audit, Linux 4.9 xinit/BPF/APEX-EXT4/ashmem/memfd/gralloc2/metadata compat, and SELinux CIL validation.
+order=30

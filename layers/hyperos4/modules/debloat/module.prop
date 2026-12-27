@@ -1,0 +1,4 @@
+id=debloat
+name=HyperOS Debloat & ART Cache Cleanup
+version=1.0
+order=20

@@ -1,0 +1,6 @@
+id=hyperos_common
+name=HyperOS 4 Common Donor Compatibility
+version=1.0
+author=tozn
+description=Boot-minimal HyperOS 4 (Xiaomi 17) patches: skip_mount.cfg, reboot_on_failure strip, init permissive patch, crasher removal, core ELF compat, boot logger, and 4GB RAM tuning.
+order=25

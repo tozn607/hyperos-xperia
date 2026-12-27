@@ -1,0 +1,6 @@
+id=props
+name=HyperOS-Xperia Build Properties Injector
+version=1.0
+author=tozn
+description=Injects device metadata, ADB debug flags, 64-bit Zygote config, ro.apex.updatable, and build_prop_tweaks.
+order=40

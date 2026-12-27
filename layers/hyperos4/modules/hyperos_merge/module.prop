@@ -1,0 +1,4 @@
+id=hyperos_merge
+name=HyperOS Partition Merge & A/B Cleanup
+version=1.0
+order=10

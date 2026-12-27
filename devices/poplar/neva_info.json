@@ -1,0 +1,9 @@
+{
+  "rom_name": "HyperOS-XZ1",
+  "rom_version": "4.0.6",
+  "build_type": "Alpha",
+  "build_date": "20261228",
+  "maintainer": "tozn",
+  "device_codename": "poplar",
+  "device_name": "Sony Xperia XZ1"
+}

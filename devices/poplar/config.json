@@ -1,0 +1,47 @@
+{
+  "rom_name": "HyperOS-XZ1",
+  "device_name": "Sony Xperia XZ1",
+  "target_device": {
+    "name": "Sony Xperia XZ1",
+    "model": "Xperia XZ1",
+    "codename": "poplar",
+    "chipset": "MSM8998",
+    "platform": "msm8998",
+    "isa_level": "armv8.0",
+    "system_fs_type": "erofs",
+    "erofs_compression": "lz4hc,9",
+    "system_partition_size": 5242880000,
+    "vendor_partition_size": 1610612736,
+    "block_size": 4096,
+    "zram_patch": {
+      "from": "50%",
+      "to": "60%"
+    },
+    "vendor_patches": [],
+    "boot_cmdline_extra": "",
+    "sync_boot_header_os_version": true
+  },
+  "build_prop_tweaks": [
+    "# === XZ1 COMPATIBILITY (LINUX 4.19 / MSM8998) ===",
+    "ro.bpf.kver_override=5.10.199",
+    "ro.lmk.use_psi=true",
+    "# === ABOUT PHONE IDENTITY (SONY XPERIA XZ1) ===",
+    "ro.product.marketname=Sony Xperia XZ1",
+    "ro.product.model=Xperia XZ1",
+    "ro.product.system.model=Xperia XZ1",
+    "ro.product.system_ext.model=Xperia XZ1",
+    "ro.product.product.model=Xperia XZ1",
+    "ro.product.odm.model=Xperia XZ1",
+    "# === POPLAR DISPLAY (5.2\" 1080x1920 60Hz LCD) & ADRENO 540 ===",
+    "ro.sf.lcd_density=430",
+    "debug.renderengine.backend=skiagl",
+    "debug.hwui.use_buffer_age=false",
+    "debug.sf.disable_client_composition_cache=1",
+    "# === POPLAR AUDIO ===",
+    "media.stagefright.audio.deep=true",
+    "audio.offload.video=false",
+    "ro.audio.ihaladaptervendorextension_enabled=false",
+    "vendor.audio.hw.aac.encoder=false",
+    "qcom.hw.aac.encoder=false"
+  ]
+}

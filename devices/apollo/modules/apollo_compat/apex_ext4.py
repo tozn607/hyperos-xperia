@@ -32,23 +32,35 @@ def _convert_single_erofs_apex(
     apksigner_bin: Path,
     logger=None,
 ) -> str:
-    """Convert one EROFS APEX to EXT4 (re-signing AVB + APK) if EROFS or runtime/uprobestats/tethering."""
-    with zipfile.ZipFile(apex_path, "r") as zin:
-        if "apex_payload.img" not in zin.namelist():
-            return "skip"
-        pay_hdr = zin.open("apex_payload.img").read(2048)
+    """Convert one EROFS APEX/CAPEX to EXT4 (re-signing AVB + APK) if EROFS or runtime/uprobestats/tethering."""
+    stem = apex_path.stem
+    is_capex = apex_path.suffix == ".capex"
+    is_runtime = stem == "com.android.runtime"
+    is_uprobestats = stem == "com.android.uprobestats"
+    is_tethering = stem == "com.android.tethering"
 
-    is_erofs = len(pay_hdr) >= 1028 and struct.unpack_from("<I", pay_hdr, 1024)[0] == 0xE0F5E1E2
-    is_runtime = apex_path.name == "com.android.runtime.apex"
-    is_uprobestats = apex_path.name == "com.android.uprobestats.apex"
-    is_tethering = apex_path.name == "com.android.tethering.apex"
-    if not is_erofs and not is_runtime and not is_uprobestats and not is_tethering:
-        return "skip"
-
-    with tempfile.TemporaryDirectory(prefix=f"apex_{apex_path.stem}_") as td:
+    with tempfile.TemporaryDirectory(prefix=f"apex_{stem}_") as td:
         td_p = Path(td)
+        if is_capex:
+            with zipfile.ZipFile(apex_path, "r") as zc:
+                if "original_apex" not in zc.namelist():
+                    return "skip"
+                src_apex = td_p / "original.apex"
+                src_apex.write_bytes(zc.read("original_apex"))
+        else:
+            src_apex = apex_path
+
+        with zipfile.ZipFile(src_apex, "r") as zin:
+            if "apex_payload.img" not in zin.namelist():
+                return "skip"
+            pay_hdr = zin.open("apex_payload.img").read(2048)
+
+        is_erofs = len(pay_hdr) >= 1028 and struct.unpack_from("<I", pay_hdr, 1024)[0] == 0xE0F5E1E2
+        if not is_erofs and not is_runtime and not is_uprobestats and not is_tethering:
+            return "skip"
+
         raw_pay = td_p / "apex_payload.img"
-        with zipfile.ZipFile(apex_path, "r") as zin:
+        with zipfile.ZipFile(src_apex, "r") as zin:
             raw_pay.write_bytes(zin.read("apex_payload.img"))
 
         unp = td_p / "unp"
@@ -94,6 +106,32 @@ def _convert_single_erofs_apex(
                 if p_rel and p_rel not in seen_fs:
                     seen_fs.add(p_rel)
                     fs_lines.append(f"{p_rel} {' '.join(parts[1:])}\n")
+        else:
+            # EXT4 payloads unpacked via pure-Python extract_ext4 lack config/*_fs_config;
+            # synthesize safe defaults preserving executable bin/* modes and clatd setuid/setgid.
+            for root, dirs, files in os.walk(payload_root, followlinks=False):
+                rel_root = Path(root).relative_to(payload_root)
+                rel_root_str = "" if str(rel_root) == "." else str(rel_root)
+                for d in sorted(dirs):
+                    p_rel = f"{rel_root_str}/{d}".lstrip("/")
+                    if p_rel not in seen_fs:
+                        seen_fs.add(p_rel)
+                        is_sym = (Path(root) / d).is_symlink()
+                        fs_lines.append(f"{p_rel} 0 0 {'0777' if is_sym else '0755'}\n")
+                for fn in sorted(files):
+                    fp = Path(root) / fn
+                    p_rel = f"{rel_root_str}/{fn}".lstrip("/")
+                    if p_rel in seen_fs:
+                        continue
+                    seen_fs.add(p_rel)
+                    if fp.is_symlink():
+                        fs_lines.append(f"{p_rel} 0 0 0777\n")
+                    elif is_tethering and p_rel == "bin/for-system/clatd":
+                        fs_lines.append(f"{p_rel} 0 2000 6755\n")
+                    elif p_rel.startswith("bin/") or "/bin/" in f"/{p_rel}" or os.access(fp, os.X_OK):
+                        fs_lines.append(f"{p_rel} 0 2000 0755\n")
+                    else:
+                        fs_lines.append(f"{p_rel} 0 0 0644\n")
         norm_fs.write_text(root_line + "".join(fs_lines), encoding="utf-8")
 
         orig_fc = unp / "config" / "apex_payload_file_contexts"
@@ -164,7 +202,7 @@ def _convert_single_erofs_apex(
 
         unaligned = td_p / "unaligned.apex"
         aligned = td_p / "aligned.apex"
-        with zipfile.ZipFile(apex_path, "r") as zin, zipfile.ZipFile(unaligned, "w") as zout:
+        with zipfile.ZipFile(src_apex, "r") as zin, zipfile.ZipFile(unaligned, "w") as zout:
             for info in zin.infolist():
                 if info.filename.startswith("META-INF/"):
                     continue
@@ -204,8 +242,11 @@ def _convert_single_erofs_apex(
             if struct.unpack("<H", f.read(2))[0] != 0xEF53:
                 raise RuntimeError(f"{apex_path.name}: apex_payload.img not EXT4")
 
-        shutil.copy2(aligned, apex_path)
-        apex_path.chmod(0o644)
+        out_apex = apex_path.with_suffix(".apex") if is_capex else apex_path
+        shutil.copy2(aligned, out_apex)
+        out_apex.chmod(0o644)
+        if is_capex and apex_path != out_apex:
+            apex_path.unlink(missing_ok=True)
     return "converted"
 
 
@@ -241,7 +282,9 @@ def _convert_erofs_apexes_to_ext4(sys_inner: Path, base_dir: Path, bin_dir: Path
         )
         pubkey_bytes = pubkey_path.read_bytes()
 
-    apex_files = sorted(ap for d in apex_dirs for ap in d.glob("*.apex"))
+    apex_files = sorted(
+        ap for d in apex_dirs for ap in list(d.glob("*.apex")) + list(d.glob("*.capex"))
+    )
     logger.info(f"  [*] Converting EROFS APEXes in system/system_ext/product to EXT4 ({len(apex_files)} candidates)...")
     converted = 0
     workers = min(8, os.cpu_count() or 4)

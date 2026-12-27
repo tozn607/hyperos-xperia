@@ -3,6 +3,7 @@
 
 import os
 import shutil
+import struct
 import tempfile
 import zipfile
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 from engine.extractors import unpack_image
 from engine.fs_utils import copy_tree_merge
 from engine.patch_utils import (
+    dex_resolve,
     dt_needed_elf64,
     patch_elf_symbol_ret0,
     patch_jar_methods,
@@ -152,18 +154,34 @@ def _port_apollo_bpf_stack(sys_inner: Path, target_sys_inner: Path, bin_dir: Pat
 
 def _patch_service_connectivity_jar(jar_path: Path, logger):
     """Gate Android 16/17-only BpfNetMaps entries in service-connectivity.jar for Linux 4.9 netd.o."""
+    if not jar_path.exists():
+        return
     cls_bpf = "Landroid/net/connectivity/com/android/server/BpfNetMaps;"
     cls_dep = "Landroid/net/connectivity/com/android/server/BpfNetMaps$Dependencies;"
     cls_lne = "Landroid/net/connectivity/com/android/server/connectivity/LocalNetEventListener;"
     cls_lne_dep = "Landroid/net/connectivity/com/android/server/connectivity/LocalNetEventListener$Dependencies;"
     ret_false = bytes.fromhex("12000f00")
     ret_void = bytes.fromhex("0e00")
+
+    init_bpf_patch = None
+    with zipfile.ZipFile(jar_path, "r") as zf:
+        if "classes.dex" in zf.namelist():
+            dex = zf.read("classes.dex")
+            _, m_map, _ = dex_resolve(
+                dex,
+                methods=(("Landroid/net/connectivity/com/android/modules/utils/build/SdkLevel;", "isAtLeastB"),),
+            )
+            mid = m_map.get(("Landroid/net/connectivity/com/android/modules/utils/build/SdkLevel;", "isAtLeastB"))
+            if mid is not None:
+                init_bpf_patch = (
+                    "replace",
+                    struct.pack("<HHH", 0x0071, mid, 0x0000) + bytes.fromhex("0a0038009f00"),
+                    bytes.fromhex("0e0000000000000000000000"),
+                )
+            else:
+                logger.warn("  [!] SdkLevel.isAtLeastB not found in service-connectivity.jar; skipping initBpfMaps patch")
+
     patches = {
-        (cls_bpf, "initBpfMaps"): (
-            "replace",
-            bytes.fromhex("7100220b00000a0038009f00"),
-            bytes.fromhex("0e0000000000000000000000"),
-        ),
         (cls_bpf, "isL4sSupported"): ret_false,
         (cls_bpf, "isAccessLocalNetworkPermissionEnabled"): ret_false,
         (cls_bpf, "isLocalNetMetricsEnabled"): ret_false,
@@ -176,6 +194,8 @@ def _patch_service_connectivity_jar(jar_path: Path, logger):
         (cls_lne, "start"): ret_void,
         (cls_lne, "consumeEvents"): ret_false,
     }
+    if init_bpf_patch is not None:
+        patches[(cls_bpf, "initBpfMaps")] = init_bpf_patch
     for m_name in (
         "addUidToLocalNetBlockMap",
         "removeUidFromLocalNetBlockMap",
@@ -218,8 +238,8 @@ def _patch_libhwui_memfd_seal(sys_inner: Path, logger):
             bytes.fromhex("7f030072c8008052c9008052218180522211881a"),
         ),
         "lib/libhwui.so": (
-            bytes.fromhex("079916223c98002940f2094118bf0622"),
-            bytes.fromhex("079906223c98002940f2094118bf0622"),
+            bytes.fromhex("099916224498002940f2094118bf0622"),
+            bytes.fromhex("099906224498002940f2094118bf0622"),
         ),
     }
     for rel_path, (old_b, new_b) in specs.items():
@@ -256,13 +276,13 @@ def _patch_libui_gralloc2(sys_inner: Path, logger):
     """Bypass API > 35 Gralloc4+ gate in libui.so so Gralloc 2.1 mapper works on apollo."""
     specs = {
         "lib64/libui.so": [
-            (bytes.fromhex("f9b200941f8c0071ac050054"), bytes.fromhex("f9b200941f8c00711f2003d5")),
-            (bytes.fromhex("2fb000941f8c0071ac030054"), bytes.fromhex("2fb000941f8c00711f2003d5")),
-            (bytes.fromhex("b82400941f8c00716c000054"), bytes.fromhex("b82400941f8c00711f2003d5")),
+            (bytes.fromhex("bbc100941f8c0071ac030054"), bytes.fromhex("bbc100941f8c00711f2003d5")),
+            (bytes.fromhex("34be00941f8c0071ac050054"), bytes.fromhex("34be00941f8c00711f2003d5")),
+            (bytes.fromhex("fd2500941f8c00716c000054"), bytes.fromhex("fd2500941f8c00711f2003d5")),
         ],
         "lib/libui.so": [
-            (bytes.fromhex("24f03eea23281bdc"), bytes.fromhex("24f03eea232800bf")),
-            (bytes.fromhex("07f0feed232803dc"), bytes.fromhex("07f0feed232800bf")),
+            (bytes.fromhex("24f076e823281bdc"), bytes.fromhex("24f076e8232800bf")),
+            (bytes.fromhex("07f0a6ef232803dc"), bytes.fromhex("07f0a6ef232800bf")),
         ],
     }
     for rel_path, pairs in specs.items():

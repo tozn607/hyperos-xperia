@@ -489,6 +489,9 @@ class PortEngine:
             src_dir / "mi_ext" / "etc" / "selinux" / "mi_ext_file_contexts",
         ]
 
+        se_merged = (src_dir / "system" / "system_ext").is_dir() and not (src_dir / "system" / "system_ext").is_symlink()
+        prod_merged = (src_dir / "system" / "product").is_dir() and not (src_dir / "system" / "product").is_symlink()
+
         fc_lines = ["/.* u:object_r:rootfs:s0\n"]
         seen_fc = {"/.* u:object_r:rootfs:s0"}
         for src_fc in fc_sources:
@@ -500,7 +503,18 @@ class PortEngine:
                     continue
                 parts = s.split()
                 if len(parts) >= 2 and parts[-1].startswith("u:object_r:"):
-                    entry = f"{parts[0]} {parts[-1]}"
+                    pat = parts[0]
+                    if se_merged:
+                        if pat.startswith("/system_ext/"):
+                            pat = "/(system_ext|system/system_ext)/" + pat[len("/system_ext/"):]
+                        elif pat.startswith("/system_ext("):
+                            pat = "/(system_ext|system/system_ext)(" + pat[len("/system_ext("):]
+                    if prod_merged:
+                        if pat.startswith("/product/"):
+                            pat = "/(product|system/product)/" + pat[len("/product/"):]
+                        elif pat.startswith("/product("):
+                            pat = "/(product|system/product)(" + pat[len("/product("):]
+                    entry = f"{pat} {parts[-1]}"
                     if entry not in seen_fc:
                         seen_fc.add(entry)
                         fc_lines.append(entry + "\n")

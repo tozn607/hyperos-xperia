@@ -8,8 +8,7 @@
       "system",
       "system_ext",
       "product",
-      "mi_ext",
-      "odm"
+      "mi_ext"
     ]
   },
   "debloat": {

@@ -20,6 +20,7 @@ from engine.compat_utils import (
     patch_libdmabufheap,
 )
 from engine.patch_utils import (
+    disable_init_services,
     drop_lines_containing,
     install_boot_logger,
     patch_jar_methods,
@@ -111,6 +112,41 @@ def _remove_known_crashers(sys_inner: Path, logger):
         logger.info(f"  [-] Removed {removed} known crasher artifact(s) (libdolphin/Dirac/qcom.location)")
 
 
+def _disable_incompatible_xiaomi_services(sar_root: Path, sys_inner: Path, logger):
+    """Disable Xiaomi/HyperOS BPF and nonexistent-partition init hooks incompatible with Xperia."""
+    se_init = sys_inner / "system_ext" / "etc" / "init"
+
+    hyper_bpf_rc = se_init / "hyper_bpfloader.rc"
+    if hyper_bpf_rc.exists():
+        disable_init_services(hyper_bpf_rc, {"hyper_bpfloader", "dynbpfloader"}, logger)
+        drop_lines_containing(hyper_bpf_rc, ["exec_start hyper_bpfloader", "start dynbpfloader", "reboot_on_failure"])
+        logger.info("  [+] Neutralized hyper_bpfloader/dynbpfloader triggers in hyper_bpfloader.rc")
+
+    disable_init_services(se_init / "bpf_service.rc", {"miuibpfservice"}, logger)
+
+    for rel_rc in (
+        sys_inner / "product" / "etc" / "init" / "init.miui.opconfig.rc",
+        sar_root / "mi_ext" / "etc" / "init" / "init.miui.mi_ext.rc",
+    ):
+        if rel_rc.exists() or rel_rc.is_symlink():
+            rel_rc.unlink(missing_ok=True)
+            logger.info(f"  [-] Removed incompatible init rc {rel_rc.relative_to(sar_root)}")
+
+    cust_rc = se_init / "init.miui.cust.rc"
+    if cust_rc.exists():
+        drop_lines_containing(
+            cust_rc,
+            [
+                "wait ${ro.miui.block_device_path}/cust",
+                "mount erofs",
+                "mount ext4",
+                "exec_start cust_data_keeper",
+                "xiaomi_mount_cust",
+            ],
+        )
+        logger.info("  [+] Stripped nonexistent /cust mount hooks from init.miui.cust.rc")
+
+
 def _install_common_boot_script(sys_inner: Path, logger):
     bin_dir = sys_inner / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -156,6 +192,7 @@ def apply(context):
 
     _install_skip_mount_cfg(sys_inner, logger)
     _strip_reboot_on_failure(sys_inner, logger)
+    _disable_incompatible_xiaomi_services(sar_root, sys_inner, logger)
     _patch_init_permissive(sys_inner, logger)
     _remove_known_crashers(sys_inner, logger)
     patch_libdmabufheap(sys_inner, logger)

@@ -857,6 +857,16 @@ class PortEngine:
             ven_data = ven_data.replace(avb_old, avb_new)
             Logger.success(f"  [+] Patched vendor.img in-place (removed ,avb from {avb_hits} mount entries in /vendor/etc/fstab.qcom)")
 
+        gl_preload_old = b"ro.zygote.disable_gl_preload=1"
+        gl_preload_new = b"ro.zygote.disable_gl_preload=0"
+        assert len(gl_preload_old) == len(gl_preload_new), "In-place vendor gl_preload patch length mismatch!"
+        gl_hits = ven_data.count(gl_preload_old)
+        if gl_hits > 0:
+            ven_data = ven_data.replace(gl_preload_old, gl_preload_new)
+            Logger.success(
+                f"  [+] Patched vendor.img in-place (ro.zygote.disable_gl_preload=1 -> 0, {gl_hits} hit(s); fixes HyperOS blur shader init)"
+            )
+
         # Patch /vendor/etc/media_codecs*.xml in-place for portrait HW decoding
         swap_feature = b'<Feature name="can-swap-width-height" />'
         adaptive_anchor = b'<Feature name="adaptive-playback" />'

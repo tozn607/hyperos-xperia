@@ -11,7 +11,7 @@ import os
 import shutil
 from pathlib import Path
 
-from engine.patch_utils import resolve_sar_root
+from engine.patch_utils import resolve_sar_root, resolve_subpart_dir
 
 
 def _dir_size_mb(path: Path) -> float:
@@ -40,8 +40,8 @@ def apply(context):
 
     part_roots = {
         "system": sys_inner,
-        "system_ext": sys_inner / "system_ext",
-        "product": sys_inner / "product",
+        "system_ext": resolve_subpart_dir(sys_inner, "system_ext"),
+        "product": resolve_subpart_dir(sys_inner, "product"),
         "mi_ext": sar_root / "mi_ext",
     }
 

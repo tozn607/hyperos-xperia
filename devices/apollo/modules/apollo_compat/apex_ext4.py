@@ -15,7 +15,7 @@ from devices.apollo.modules.apollo_compat.linux49 import (
     _patch_service_connectivity_jar,
 )
 from engine.extractors import unpack_image
-from engine.patch_utils import find_build_tool
+from engine.patch_utils import find_build_tool, resolve_subpart_dir
 
 
 def _convert_single_erofs_apex(
@@ -255,8 +255,8 @@ def _convert_erofs_apexes_to_ext4(sys_inner: Path, base_dir: Path, bin_dir: Path
     apex_dirs = [
         d for d in (
             sys_inner / "apex",
-            sys_inner / "system_ext" / "apex",
-            sys_inner / "product" / "apex",
+            resolve_subpart_dir(sys_inner, "system_ext") / "apex",
+            resolve_subpart_dir(sys_inner, "product") / "apex",
         )
         if d.is_dir()
     ]

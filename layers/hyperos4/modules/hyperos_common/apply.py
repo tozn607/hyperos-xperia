@@ -25,6 +25,7 @@ from engine.patch_utils import (
     install_boot_logger,
     patch_jar_methods,
     resolve_sar_root,
+    resolve_subpart_dir,
 )
 
 SKIP_MOUNT_CFG = """# Skip "system" mountpoints.
@@ -41,12 +42,12 @@ SKIP_MOUNT_CFG = """# Skip "system" mountpoints.
 """
 
 
-def _install_skip_mount_cfg(sys_inner: Path, logger):
-    cfg = sys_inner / "system_ext" / "etc" / "init" / "config" / "skip_mount.cfg"
+def _install_skip_mount_cfg(se_dir: Path, logger):
+    cfg = se_dir / "etc" / "init" / "config" / "skip_mount.cfg"
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(SKIP_MOUNT_CFG, encoding="utf-8")
     cfg.chmod(0o644)
-    logger.info("  [+] Installed /system/system_ext/etc/init/config/skip_mount.cfg")
+    logger.info("  [+] Installed /system_ext/etc/init/config/skip_mount.cfg")
 
 
 def _strip_reboot_on_failure(sys_inner: Path, logger):
@@ -92,9 +93,9 @@ def _patch_init_permissive(sys_inner: Path, logger):
         logger.warn("  [!] No known security_setenforce pattern matched in /system/bin/init (relying on cmdline permissive)")
 
 
-def _remove_known_crashers(sys_inner: Path, logger):
+def _remove_known_crashers(sys_inner: Path, se_dir: Path, logger):
     removed = 0
-    for base in (sys_inner, sys_inner / "system_ext"):
+    for base in (sys_inner, se_dir):
         for rel in (
             "lib64/libdolphin.so",
             "priv-app/DiracAudioControlService",
@@ -112,9 +113,9 @@ def _remove_known_crashers(sys_inner: Path, logger):
         logger.info(f"  [-] Removed {removed} known crasher artifact(s) (libdolphin/Dirac/qcom.location)")
 
 
-def _disable_incompatible_xiaomi_services(sar_root: Path, sys_inner: Path, logger):
+def _disable_incompatible_xiaomi_services(sar_root: Path, se_dir: Path, prod_dir: Path, logger):
     """Disable Xiaomi/HyperOS BPF and nonexistent-partition init hooks incompatible with Xperia."""
-    se_init = sys_inner / "system_ext" / "etc" / "init"
+    se_init = se_dir / "etc" / "init"
 
     hyper_bpf_rc = se_init / "hyper_bpfloader.rc"
     if hyper_bpf_rc.exists():
@@ -125,7 +126,7 @@ def _disable_incompatible_xiaomi_services(sar_root: Path, sys_inner: Path, logge
     disable_init_services(se_init / "bpf_service.rc", {"miuibpfservice"}, logger)
 
     for rel_rc in (
-        sys_inner / "product" / "etc" / "init" / "init.miui.opconfig.rc",
+        prod_dir / "etc" / "init" / "init.miui.opconfig.rc",
         sar_root / "mi_ext" / "etc" / "init" / "init.miui.mi_ext.rc",
     ):
         if rel_rc.exists() or rel_rc.is_symlink():
@@ -147,9 +148,9 @@ def _disable_incompatible_xiaomi_services(sar_root: Path, sys_inner: Path, logge
         logger.info("  [+] Stripped nonexistent /cust mount hooks from init.miui.cust.rc")
 
 
-def _patch_surfaceflinger_hwc23_config_group(sys_inner: Path, logger):
+def _patch_surfaceflinger_hwc23_config_group(se_dir: Path, logger):
     """Zero CONFIG_GROUP (attr 7) in HWComposer::getModesFromLegacyDisplayConfigs for HWC 2.3."""
-    sf_path = sys_inner / "system_ext" / "lib64" / "libsurfaceflinger.so"
+    sf_path = se_dir / "lib64" / "libsurfaceflinger.so"
     if not sf_path.exists() or sf_path.is_symlink():
         return
     prefix = bytes.fromhex("e3008052ea0f00fde80b00f9")
@@ -214,21 +215,23 @@ def apply(context):
 
     sar_root = resolve_sar_root(fs_dir)
     sys_inner = sar_root / "system"
+    se_dir = resolve_subpart_dir(sys_inner, "system_ext")
+    prod_dir = resolve_subpart_dir(sys_inner, "product")
     target_vendor = target_fs_dir / "vendor"
     target_dev = config.get("target_device", {})
     fs_type = target_dev.get("system_fs_type", "ext4").lower()
     zram_patch = target_dev.get("zram_patch")
     rom_name = config.get("rom_name", "HyperOS-Xperia")
 
-    _install_skip_mount_cfg(sys_inner, logger)
+    _install_skip_mount_cfg(se_dir, logger)
     _strip_reboot_on_failure(sys_inner, logger)
-    _disable_incompatible_xiaomi_services(sar_root, sys_inner, logger)
+    _disable_incompatible_xiaomi_services(sar_root, se_dir, prod_dir, logger)
     _patch_init_permissive(sys_inner, logger)
-    _remove_known_crashers(sys_inner, logger)
+    _remove_known_crashers(sys_inner, se_dir, logger)
     patch_libdmabufheap(sys_inner, logger)
     patch_libcap_rust_cap_within_bound(sys_inner, logger)
     patch_ion_file_contexts(sys_inner, logger)
-    _patch_surfaceflinger_hwc23_config_group(sys_inner, logger)
+    _patch_surfaceflinger_hwc23_config_group(se_dir, logger)
 
     patch_jar_methods(
         sys_inner / "framework" / "services.jar",

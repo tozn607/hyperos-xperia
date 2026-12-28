@@ -68,28 +68,37 @@ def apply(context):
 
     logger.info("Merging HyperOS 4 partitions into SAR system root...")
 
-    # 1. Merge system_ext and product into /system/system_ext and /system/product with root symlinks
+    # 1. Place system_ext and product at SAR root (/system_ext, /product) with /system/* symlinks
+    # (Stock HyperOS & MysticGSI keep these at SAR root so Zygote FD allowlist and linker paths match.)
     for part in ("system_ext", "product"):
+        target_dir = sar_root / part
+        sys_entry = sys_inner / part
         part_root = _resolve_part_root(fs_dir, part)
-        if not part_root or not part_root.exists() or not any(part_root.iterdir()):
-            continue
 
-        target_dir = sys_inner / part
-        if target_dir.is_symlink():
-            target_dir.unlink()
-        elif target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
+        if part_root and part_root.exists() and any(part_root.iterdir()):
+            if target_dir.is_symlink():
+                target_dir.unlink()
+            elif target_dir.exists():
+                shutil.rmtree(target_dir, ignore_errors=True)
 
-        _merge_tree_fast(part_root, target_dir)
+            _merge_tree_fast(part_root, target_dir)
 
-        root_link = sar_root / part
-        if root_link.is_symlink() or root_link.exists():
-            if root_link.is_dir() and not root_link.is_symlink():
-                shutil.rmtree(root_link, ignore_errors=True)
-            else:
-                root_link.unlink(missing_ok=True)
-        os.symlink(f"/system/{part}", root_link)
-        logger.info(f"  [+] Merged {part} -> /system/{part} (symlink /{part} -> /system/{part})")
+            if sys_entry.is_symlink() or sys_entry.exists():
+                if sys_entry.is_dir() and not sys_entry.is_symlink():
+                    shutil.rmtree(sys_entry, ignore_errors=True)
+                else:
+                    sys_entry.unlink(missing_ok=True)
+            os.symlink(f"/{part}", sys_entry)
+            logger.info(f"  [+] Merged {part} -> /{part} (symlink /system/{part} -> /{part})")
+        elif sys_entry.is_dir() and not sys_entry.is_symlink():
+            if target_dir.is_symlink():
+                target_dir.unlink()
+            elif target_dir.exists():
+                shutil.rmtree(target_dir, ignore_errors=True)
+
+            _merge_tree_fast(sys_entry, target_dir)
+            os.symlink(f"/{part}", sys_entry)
+            logger.info(f"  [+] Migrated /system/{part} -> /{part} (symlink /system/{part} -> /{part})")
 
     sys_build_prop = sys_inner / "build.prop"
     drop_keys_device = {
@@ -113,13 +122,13 @@ def apply(context):
         "media.settings.xml",
     }
 
-    # 2. Merge mi_ext (product/* -> /system/product, system/* -> /system, build.prop -> system/build.prop)
+    # 2. Merge mi_ext (product/* -> /product, system/* -> /system, build.prop -> system/build.prop)
     mi_ext_root = _resolve_part_root(fs_dir, "mi_ext")
     if mi_ext_root and mi_ext_root.exists() and any(mi_ext_root.iterdir()):
         mi_prod = mi_ext_root / "product"
         if mi_prod.is_dir():
-            _merge_tree_fast(mi_prod, sys_inner / "product")
-            logger.info("  [+] Merged mi_ext/product -> /system/product")
+            _merge_tree_fast(mi_prod, sar_root / "product")
+            logger.info("  [+] Merged mi_ext/product -> /product")
         mi_sys = mi_ext_root / "system"
         if mi_sys.is_dir():
             _merge_tree_fast(mi_sys, sys_inner)
@@ -162,8 +171,8 @@ def apply(context):
         "ro.vendor.camera.extensions.package",
         "ro.vendor.camera.extensions.service",
     }
-    _drop_prop_keys(sys_inner / "product" / "etc" / "build.prop", prod_drop)
-    _drop_prop_keys(sys_inner / "system_ext" / "etc" / "build.prop", {"media.settings.xml", "ro.build.ab_update", "ro.frp.pst"})
+    _drop_prop_keys(sar_root / "product" / "etc" / "build.prop", prod_drop)
+    _drop_prop_keys(sar_root / "system_ext" / "etc" / "build.prop", {"media.settings.xml", "ro.build.ab_update", "ro.frp.pst"})
 
     # 4. Clean A/B OTA & recovery-from-boot artifacts
     ab_targets = [

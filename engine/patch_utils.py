@@ -688,14 +688,25 @@ def install_boot_logger(
     bootlog_sh = bin_dir / "neva_bootlog.sh"
     bootlog_sh.write_text(
         """#!/system/bin/sh
-rm -f /data/neva/boot.log
-/system/bin/logcat -b all -v threadtime -f /data/neva/boot.log &
-lc_pid=$!
+rm -f /data/neva/boot.log /data/neva/dmesg.txt.tmp /data/neva/props.txt.tmp
+lc_pid=""
 while true; do
-    /system/bin/dmesg > /data/neva/dmesg.txt 2>/dev/null || true
-    /system/bin/getprop > /data/neva/props.txt 2>/dev/null || true
+    if [ -z "$lc_pid" ] || ! kill -0 "$lc_pid" 2>/dev/null; then
+        /system/bin/logcat -b all -v threadtime -f /data/neva/boot.log &
+        lc_pid=$!
+    fi
+    /system/bin/dmesg > /data/neva/dmesg.txt.tmp 2>/dev/null
+    if [ -s /data/neva/dmesg.txt.tmp ]; then
+        /system/bin/mv -f /data/neva/dmesg.txt.tmp /data/neva/dmesg.txt
+    fi
+    /system/bin/getprop > /data/neva/props.txt.tmp 2>/dev/null
+    if [ -s /data/neva/props.txt.tmp ]; then
+        /system/bin/mv -f /data/neva/props.txt.tmp /data/neva/props.txt
+    fi
+    /system/bin/sync 2>/dev/null || true
     if [ "$(/system/bin/getprop sys.boot_completed)" = "1" ]; then
         kill "$lc_pid" 2>/dev/null || true
+        /system/bin/sync 2>/dev/null || true
         break
     fi
     /system/bin/sleep 2 || break
@@ -710,15 +721,15 @@ done
     rc_path = init_dir / "neva_bootlog.rc"
     rc_content = f"""# {rom_name} persistent boot diagnostic logger
 on post-fs-data
-    mkdir /data/neva 0775 shell log
+    mkdir /data/neva 0775 root log
     start neva_bootlog
 
 on property:sys.boot_completed=1
     stop neva_bootlog
 
 service neva_bootlog /system/bin/sh /system/bin/neva_bootlog.sh
-    user shell
-    group shell log readproc system
+    user root
+    group root log readproc system
     seclabel u:r:shell:s0
     disabled
     oneshot

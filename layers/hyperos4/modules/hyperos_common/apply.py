@@ -24,6 +24,7 @@ from engine.patch_utils import (
     disable_init_services,
     drop_lines_containing,
     install_boot_logger,
+    patch_apk_methods,
     patch_jar_methods,
     resolve_sar_root,
     resolve_subpart_dir,
@@ -281,6 +282,24 @@ def _patch_usb_configfs_rc(sys_inner: Path, logger):
     logger.info("  [+] Restored AOSP mtp/mtp,adb triggers in /system/etc/init/hw/init.usb.configfs.rc")
 
 
+def _patch_finddevice_mtdservice_deadlock(prod_dir: Path, base_dir: Path, logger) -> bool:
+    """Stub MIUIFindDeviceCN mtdservice storage helpers so Provision FindDeviceState never hangs."""
+    fd_apk = prod_dir / "priv-app" / "MIUIFindDeviceCN" / "MIUIFindDeviceCN.apk"
+    if not fd_apk.exists() or fd_apk.is_symlink():
+        return True
+    ret_void = bytes.fromhex("0e00")
+    return patch_apk_methods(
+        fd_apk,
+        {
+            ("Laf/e;", "b"): ret_void,
+            ("Laf/e;", "c"): ret_void,
+            ("Laf/e;", "d"): ret_void,
+        },
+        base_dir,
+        logger,
+    )
+
+
 def _install_common_boot_script(sys_inner: Path, logger):
     bin_dir = sys_inner / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -338,6 +357,8 @@ def apply(context):
     patch_ion_file_contexts(sys_inner, logger)
     _patch_surfaceflinger_hwc23_config_group(se_dir, logger)
     if not _install_hyperos_brightness_overlay(sys_inner, prod_dir, base_dir, logger):
+        return False
+    if not _patch_finddevice_mtdservice_deadlock(prod_dir, base_dir, logger):
         return False
 
     patch_jar_methods(

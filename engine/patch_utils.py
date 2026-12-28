@@ -268,6 +268,72 @@ def patch_jar_methods(jar_path: Path, patches: dict, logger):
         logger.info(f"  [+] Patched {len(total_applied)} method(s) in {jar_path.name}: {names}")
 
 
+def patch_apk_methods(apk_path: Path, patches: dict, base_dir: Path, logger) -> bool:
+    """Patch Dalvik bytecode methods inside an APK, preserving compression, page-aligning, and re-signing."""
+    if not apk_path.exists() or apk_path.is_symlink():
+        return False
+
+    zipalign = find_build_tool("zipalign")
+    apksigner = find_build_tool("apksigner")
+    key_pk8 = base_dir / "security" / "aosp_platform.pk8"
+    cert_pem = base_dir / "security" / "aosp_platform.x509.pem"
+    if not (zipalign and apksigner and key_pk8.exists() and cert_pem.exists()):
+        logger.error(f"  [!] Missing zipalign/apksigner/platform keys to patch {apk_path.name}")
+        return False
+
+    total_applied = []
+    with tempfile.TemporaryDirectory(prefix="neva_apk_") as td:
+        td_p = Path(td)
+        raw_apk = td_p / "patched_raw.apk"
+        aligned_apk = td_p / "aligned.apk"
+        with zipfile.ZipFile(apk_path, "r") as zin, zipfile.ZipFile(raw_apk, "w") as zout:
+            for info in zin.infolist():
+                fn = info.filename
+                if fn.startswith("META-INF/") and (
+                    fn == "META-INF/MANIFEST.MF" or fn.endswith((".SF", ".RSA", ".DSA", ".EC"))
+                ):
+                    continue
+                raw = zin.read(fn)
+                if fn.startswith("classes") and fn.endswith(".dex"):
+                    new_dex, applied = patch_dex_methods(raw, patches, logger)
+                    raw = new_dex
+                    total_applied.extend(applied)
+                zi = zipfile.ZipInfo(fn, date_time=info.date_time)
+                zi.compress_type = info.compress_type
+                zi.external_attr = info.external_attr
+                zout.writestr(zi, raw)
+
+        if not total_applied:
+            logger.warn(f"  [!] No target methods matched in {apk_path.name}; leaving untouched")
+            return False
+
+        subprocess.run(
+            [str(zipalign), "-f", "-p", "4", str(raw_apk), str(aligned_apk)],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        subprocess.run(
+            [
+                str(apksigner), "sign",
+                "--key", str(key_pk8), "--cert", str(cert_pem),
+                "--v1-signing-enabled", "true",
+                "--v2-signing-enabled", "true",
+                "--v3-signing-enabled", "true",
+                str(aligned_apk),
+            ],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        shutil.copy2(aligned_apk, apk_path)
+        apk_path.chmod(0o644)
+        apk_path.with_name(apk_path.name + ".fsv_meta").unlink(missing_ok=True)
+        oat_dir = apk_path.parent / "oat"
+        if oat_dir.is_dir():
+            shutil.rmtree(oat_dir, ignore_errors=True)
+
+    names = ", ".join(f"{c.split('/')[-1][:-1]}.{m}" for c, m in total_applied)
+    logger.info(f"  [+] Patched & re-signed {apk_path.name} ({len(total_applied)} method(s): {names})")
+    return True
+
+
 def patch_elf_symbol_ret0(so_path: Path, sym_name: str, logger, label: str = None) -> bool:
     """Patch an exported ELF32/ELF64 symbol in-place to immediately return 0."""
     if not so_path.exists():

@@ -127,6 +127,12 @@ def _disable_incompatible_xiaomi_services(sar_root: Path, se_dir: Path, prod_dir
 
     disable_init_services(se_init / "bpf_service.rc", {"miuibpfservice"}, logger)
 
+    launch_boost_rc = se_init / "init.launch_boost.rc"
+    if launch_boost_rc.exists():
+        disable_init_services(launch_boost_rc, {"iorapd"}, logger)
+        drop_lines_containing(launch_boost_rc, ["start iorapd"])
+        logger.info("  [+] Disabled incompatible iorapd service in init.launch_boost.rc")
+
     for rel_rc in (
         prod_dir / "etc" / "init" / "init.miui.opconfig.rc",
         sar_root / "mi_ext" / "etc" / "init" / "init.miui.mi_ext.rc",

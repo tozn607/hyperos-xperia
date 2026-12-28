@@ -180,9 +180,14 @@ def _patch_surfaceflinger_hwc23_config_group(se_dir: Path, logger):
     logger.info(f"  [+] Patched system_ext/lib64/libsurfaceflinger.so (HWC 2.3 CONFIG_GROUP -> 0 at 0x{pos + 12:x})")
 
 
-def _install_hyperos_brightness_overlay(sys_inner: Path, prod_dir: Path, base_dir: Path, logger) -> bool:
-    """Install priority=1100 static RRO overriding Xiaomi 17 14-bit brightness back to 8-bit."""
-    dst_apk = prod_dir / "overlay" / "NevaHyperOSBrightnessOverlay.apk"
+def _install_hyperos_display_overlays(sys_inner: Path, se_dir: Path, prod_dir: Path, base_dir: Path, logger) -> bool:
+    """Install priority=1100 static RROs fixing Xiaomi 17 14-bit brightness, cutout, corners, and status bar padding."""
+    overlay_dir = prod_dir / "overlay"
+    stale_apk = overlay_dir / "NevaHyperOSBrightnessOverlay.apk"
+    if stale_apk.exists() or stale_apk.is_symlink():
+        stale_apk.unlink(missing_ok=True)
+        logger.info("  [-] Removed superseded /product/overlay/NevaHyperOSBrightnessOverlay.apk")
+
     brightness_xml = """<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Override Xiaomi 17 (pudding) 14-bit (0..16383) AospFrameworkResOverlay back to 8-bit (0..255) -->
@@ -250,21 +255,82 @@ def _install_hyperos_brightness_overlay(sys_inner: Path, prod_dir: Path, base_di
     </integer-array>
 </resources>
 """
-    ok = build_rro_overlay(
-        apk_out=dst_apk,
-        package_name="com.neva.hyperos.brightness.overlay",
+    geometry_xml = """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Override Xiaomi 17 (pudding) DevicesAndroidOverlay.apk (190px corners, 150px status bar, punch-hole cutout) -->
+    <dimen name="rounded_corner_radius">0dp</dimen>
+    <dimen name="rounded_corner_radius_top">0dp</dimen>
+    <dimen name="rounded_corner_radius_bottom">0dp</dimen>
+    <dimen name="status_bar_height_default">24dp</dimen>
+    <dimen name="status_bar_height_portrait">24dp</dimen>
+    <dimen name="status_bar_height_landscape">24dp</dimen>
+    <string name="config_mainBuiltInDisplayCutout" translatable="false"></string>
+    <string name="config_mainBuiltInDisplayCutoutRectApproximation" translatable="false"></string>
+    <string name="config_mainDisplayShape" translatable="false"></string>
+</resources>
+"""
+    fw_apk = overlay_dir / "NevaHyperOSDisplayOverlay.apk"
+    ok_fw = build_rro_overlay(
+        apk_out=fw_apk,
+        package_name="com.neva.hyperos.display.overlay",
         target_package="android",
-        resource_files={"brightness_config.xml": brightness_xml},
+        resource_files={
+            "brightness_config.xml": brightness_xml,
+            "display_geometry.xml": geometry_xml,
+        },
         sys_inner=sys_inner,
         base_dir=base_dir,
         logger=logger,
         priority=1100,
     )
-    if not ok:
-        logger.error("  [!] Failed to build NevaHyperOSBrightnessOverlay.apk")
+    if not ok_fw:
+        logger.error("  [!] Failed to build NevaHyperOSDisplayOverlay.apk")
         return False
-    logger.info("  [+] Built & installed /product/overlay/NevaHyperOSBrightnessOverlay.apk (8-bit brightness scale, priority=1100)")
+    logger.info("  [+] Built & installed /product/overlay/NevaHyperOSDisplayOverlay.apk (8-bit brightness + geometry, priority=1100)")
+
+    sysui_xml = """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Override Xiaomi 17 (pudding) DevicesOverlay.apk (100px corner padding, 36px/20px status bar padding) -->
+    <dimen name="rounded_corner_content_padding">4dp</dimen>
+    <dimen name="status_bar_padding_top">0dp</dimen>
+    <dimen name="status_bar_padding_bottom">0dp</dimen>
+    <dimen name="status_bar_padding_start">4dp</dimen>
+    <dimen name="status_bar_padding_end">4dp</dimen>
+</resources>
+"""
+    sysui_apk = overlay_dir / "NevaHyperOSSystemUIOverlay.apk"
+    ok_sysui = build_rro_overlay(
+        apk_out=sysui_apk,
+        package_name="com.neva.hyperos.systemui.overlay",
+        target_package="com.android.systemui",
+        resource_files={"dimens.xml": sysui_xml},
+        sys_inner=sys_inner,
+        base_dir=base_dir,
+        logger=logger,
+        extra_includes=[se_dir / "priv-app" / "MiuiSystemUI" / "MiuiSystemUI.apk"],
+        priority=1100,
+    )
+    if not ok_sysui:
+        logger.error("  [!] Failed to build NevaHyperOSSystemUIOverlay.apk")
+        return False
+    logger.info("  [+] Built & installed /product/overlay/NevaHyperOSSystemUIOverlay.apk (status bar & corner padding, priority=1100)")
     return True
+
+
+def _patch_device_features_display(prod_dir: Path, logger):
+    """Disable Xiaomi rounded-corner flag in /product/etc/device_features/*.xml."""
+    feat_dir = prod_dir / "etc" / "device_features"
+    if not feat_dir.is_dir():
+        return
+    old = '<bool name="support_round_corner">true</bool>'
+    new = '<bool name="support_round_corner">false</bool>'
+    for xml_path in sorted(feat_dir.glob("*.xml")):
+        if not xml_path.is_file():
+            continue
+        txt = xml_path.read_text(encoding="utf-8", errors="ignore")
+        if old in txt:
+            xml_path.write_text(txt.replace(old, new), encoding="utf-8")
+            logger.info(f"  [+] Disabled support_round_corner in /product/etc/device_features/{xml_path.name}")
 
 
 def _patch_usb_configfs_rc(sys_inner: Path, logger):
@@ -356,8 +422,9 @@ def apply(context):
     patch_libcap_rust_cap_within_bound(sys_inner, logger)
     patch_ion_file_contexts(sys_inner, logger)
     _patch_surfaceflinger_hwc23_config_group(se_dir, logger)
-    if not _install_hyperos_brightness_overlay(sys_inner, prod_dir, base_dir, logger):
+    if not _install_hyperos_display_overlays(sys_inner, se_dir, prod_dir, base_dir, logger):
         return False
+    _patch_device_features_display(prod_dir, logger)
     if not _patch_finddevice_mtdservice_deadlock(prod_dir, base_dir, logger):
         return False
 

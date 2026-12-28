@@ -37,6 +37,7 @@
     "ro.product.odm.model=Xperia XZ2 Compact",
     "# === APOLLO DISPLAY (5.0\" 1080x2160 60Hz LCD) & ADRENO 630 ===",
     "ro.sf.lcd_density=480",
+    "persist.miui.density_v2=480",
     "debug.renderengine.backend=skiaglthreaded",
     "debug.hwui.use_buffer_age=true",
     "debug.sf.disable_client_composition_cache=0",

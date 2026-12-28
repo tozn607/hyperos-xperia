@@ -34,6 +34,7 @@
     "ro.product.odm.model=Xperia XZ1",
     "# === POPLAR DISPLAY (5.2\" 1080x1920 60Hz LCD) & ADRENO 540 ===",
     "ro.sf.lcd_density=430",
+    "persist.miui.density_v2=430",
     "debug.renderengine.backend=skiaglthreaded",
     "debug.hwui.use_buffer_age=false",
     "debug.sf.disable_client_composition_cache=1",

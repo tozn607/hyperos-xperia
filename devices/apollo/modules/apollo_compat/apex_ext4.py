@@ -2,6 +2,7 @@
 """EROFS -> EXT4 APEX payload converter for Sony Xperia XZ2 Compact (apollo / Linux 4.9)."""
 
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -14,8 +15,40 @@ from devices.apollo.modules.apollo_compat.linux49 import (
     _patch_bionic_file,
     _patch_service_connectivity_jar,
 )
+from engine.ext4.filesystem import ROOT_INODE, Ext4Filesystem
 from engine.extractors import unpack_image
 from engine.patch_utils import find_build_tool, resolve_subpart_dir
+
+
+def _read_ext4_metadata(img_path: Path):
+    """Read uid/gid/mode and SELinux labels from an EXT4 image via Ext4Filesystem."""
+    fs_meta = {}
+    fc_meta = {}
+    with Ext4Filesystem(str(img_path)) as fs:
+        root = fs.read_inode(ROOT_INODE)
+        fs_meta[""] = (root.uid, root.gid, root.mode & 0o7777)
+        root_lbl = fs.selinux_label(root)
+        if root_lbl:
+            fc_meta[""] = root_lbl.decode("utf-8", "ignore")
+
+        visited = {ROOT_INODE}
+        pending = [(root, "")]
+        while pending:
+            directory, rel = pending.pop()
+            for name_b, number in fs.iter_dir(directory):
+                name = os.fsdecode(name_b)
+                if not rel and name == "lost+found":
+                    continue
+                child_rel = f"{rel}/{name}" if rel else name
+                inode = fs.read_inode(number)
+                fs_meta[child_rel] = (inode.uid, inode.gid, inode.mode & 0o7777)
+                lbl = fs.selinux_label(inode)
+                if lbl:
+                    fc_meta[child_rel] = lbl.decode("utf-8", "ignore")
+                if inode.is_dir and number not in visited:
+                    visited.add(number)
+                    pending.append((inode, child_rel))
+    return fs_meta, fc_meta
 
 
 def _convert_single_erofs_apex(
@@ -85,6 +118,11 @@ def _convert_single_erofs_apex(
         shutil.rmtree(payload_root / "lost+found", ignore_errors=True)
 
         orig_fs = unp / "config" / "apex_payload_fs_config"
+        orig_fc = unp / "config" / "apex_payload_file_contexts"
+        ext4_fs_meta, ext4_fc_meta = ({}, {})
+        if (not orig_fs.exists() or not orig_fc.exists()) and not is_erofs:
+            ext4_fs_meta, ext4_fc_meta = _read_ext4_metadata(raw_pay)
+
         norm_fs = td_p / "fs_config"
         fs_lines = []
         seen_fs = set()
@@ -101,40 +139,57 @@ def _convert_single_erofs_apex(
                 p_rel = p_raw[len("apex_payload/"):] if p_raw.startswith("apex_payload/") else p_raw
                 if is_uprobestats and (p_rel == "bin/uprobestatsbpfload" or p_rel == "etc/bpf" or p_rel.startswith("etc/bpf/")):
                     continue
-                if is_tethering and p_rel == "bin/for-system/clatd":
-                    parts[3] = "6755"
+                if is_tethering and p_rel == "bin/for-system":
+                    parts[1], parts[2], parts[3] = "1029", "1000", "0750"
+                elif is_tethering and p_rel == "bin/for-system/clatd":
+                    parts[1], parts[2], parts[3] = "1029", "1029", "6755"
                 if p_rel and p_rel not in seen_fs:
                     seen_fs.add(p_rel)
                     fs_lines.append(f"{p_rel} {' '.join(parts[1:])}\n")
         else:
             # EXT4 payloads unpacked via pure-Python extract_ext4 lack config/*_fs_config;
-            # synthesize safe defaults preserving executable bin/* modes and clatd setuid/setgid.
+            # preserve exact uid/gid/mode from the source EXT4 image, with safe defaults as fallback.
+            if "" in ext4_fs_meta:
+                r_uid, r_gid, r_mode = ext4_fs_meta[""]
+                root_line = f"/ {r_uid} {r_gid} {r_mode:04o}\n"
             for root, dirs, files in os.walk(payload_root, followlinks=False):
                 rel_root = Path(root).relative_to(payload_root)
                 rel_root_str = "" if str(rel_root) == "." else str(rel_root)
                 for d in sorted(dirs):
                     p_rel = f"{rel_root_str}/{d}".lstrip("/")
+                    if is_uprobestats and (p_rel == "etc/bpf" or p_rel.startswith("etc/bpf/")):
+                        continue
                     if p_rel not in seen_fs:
                         seen_fs.add(p_rel)
-                        is_sym = (Path(root) / d).is_symlink()
-                        fs_lines.append(f"{p_rel} 0 0 {'0777' if is_sym else '0755'}\n")
+                        if is_tethering and p_rel == "bin/for-system":
+                            fs_lines.append(f"{p_rel} 1029 1000 0750\n")
+                        elif p_rel in ext4_fs_meta:
+                            uid, gid, mode = ext4_fs_meta[p_rel]
+                            fs_lines.append(f"{p_rel} {uid} {gid} {mode:04o}\n")
+                        else:
+                            is_sym = (Path(root) / d).is_symlink()
+                            fs_lines.append(f"{p_rel} 0 0 {'0777' if is_sym else '0755'}\n")
                 for fn in sorted(files):
                     fp = Path(root) / fn
                     p_rel = f"{rel_root_str}/{fn}".lstrip("/")
+                    if is_uprobestats and (p_rel == "bin/uprobestatsbpfload" or p_rel.startswith("etc/bpf/")):
+                        continue
                     if p_rel in seen_fs:
                         continue
                     seen_fs.add(p_rel)
-                    if fp.is_symlink():
+                    if is_tethering and p_rel == "bin/for-system/clatd":
+                        fs_lines.append(f"{p_rel} 1029 1029 6755\n")
+                    elif p_rel in ext4_fs_meta:
+                        uid, gid, mode = ext4_fs_meta[p_rel]
+                        fs_lines.append(f"{p_rel} {uid} {gid} {mode:04o}\n")
+                    elif fp.is_symlink():
                         fs_lines.append(f"{p_rel} 0 0 0777\n")
-                    elif is_tethering and p_rel == "bin/for-system/clatd":
-                        fs_lines.append(f"{p_rel} 0 2000 6755\n")
                     elif p_rel.startswith("bin/") or "/bin/" in f"/{p_rel}" or os.access(fp, os.X_OK):
                         fs_lines.append(f"{p_rel} 0 2000 0755\n")
                     else:
                         fs_lines.append(f"{p_rel} 0 0 0644\n")
         norm_fs.write_text(root_line + "".join(fs_lines), encoding="utf-8")
 
-        orig_fc = unp / "config" / "apex_payload_file_contexts"
         norm_fc = td_p / "file_contexts"
         fc_lines = ["/.* u:object_r:system_file:s0\n"]
         seen_fc = {"/.* u:object_r:system_file:s0"}
@@ -155,6 +210,28 @@ def _convert_single_erofs_apex(
                 if entry not in seen_fc:
                     seen_fc.add(entry)
                     fc_lines.append(entry + "\n")
+        elif ext4_fc_meta:
+            root_lbl = ext4_fc_meta.get("")
+            if root_lbl and root_lbl != "u:object_r:system_file:s0":
+                entry = f"/ {root_lbl}"
+                if entry not in seen_fc:
+                    seen_fc.add(entry)
+                    fc_lines.append(entry + "\n")
+            for p_rel, lbl in sorted(ext4_fc_meta.items()):
+                if not p_rel or not lbl or lbl == "u:object_r:system_file:s0":
+                    continue
+                if is_uprobestats and (p_rel == "bin/uprobestatsbpfload" or p_rel == "etc/bpf" or p_rel.startswith("etc/bpf/")):
+                    continue
+                pat = "/" + re.escape(p_rel)
+                entry = f"{pat} {lbl}"
+                if entry not in seen_fc:
+                    seen_fc.add(entry)
+                    fc_lines.append(entry + "\n")
+        if is_tethering:
+            clatd_fc = "/bin/for-system/clatd u:object_r:clatd_exec:s0"
+            if clatd_fc not in seen_fc:
+                seen_fc.add(clatd_fc)
+                fc_lines.append(clatd_fc + "\n")
         norm_fc.write_text("".join(fc_lines), encoding="utf-8")
 
         content_bytes = 0
@@ -190,6 +267,26 @@ def _convert_single_erofs_apex(
             ],
             check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
+        if is_tethering:
+            with Ext4Filesystem(str(ext4_pay)) as fs_chk:
+                fs_dir_ino = fs_chk.stat("/bin/for-system")
+                if (fs_dir_ino.uid, fs_dir_ino.gid, fs_dir_ino.mode & 0o7777) != (1029, 1000, 0o750):
+                    raise RuntimeError(
+                        f"tethering /bin/for-system metadata mismatch: "
+                        f"got uid={fs_dir_ino.uid} gid={fs_dir_ino.gid} mode={fs_dir_ino.mode & 0o7777:04o}, "
+                        f"expected uid=1029 gid=1000 mode=0750"
+                    )
+                clatd_ino = fs_chk.stat("/bin/for-system/clatd")
+                clatd_lbl = fs_chk.selinux_label(clatd_ino)
+                if (
+                    (clatd_ino.uid, clatd_ino.gid, clatd_ino.mode & 0o7777) != (1029, 1029, 0o6755)
+                    or clatd_lbl != b"u:object_r:clatd_exec:s0"
+                ):
+                    raise RuntimeError(
+                        f"tethering /bin/for-system/clatd metadata mismatch: "
+                        f"got uid={clatd_ino.uid} gid={clatd_ino.gid} mode={clatd_ino.mode & 0o7777:04o} selinux={clatd_lbl!r}, "
+                        f"expected uid=1029 gid=1029 mode=6755 selinux=b'u:object_r:clatd_exec:s0'"
+                    )
         subprocess.run(
             [
                 os.sys.executable, str(avbtool_bin), "add_hashtree_footer",

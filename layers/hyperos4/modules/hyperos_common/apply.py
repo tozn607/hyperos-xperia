@@ -324,19 +324,27 @@ def _install_hyperos_display_overlays(sys_inner: Path, se_dir: Path, prod_dir: P
 
 
 def _patch_device_features_display(prod_dir: Path, logger):
-    """Disable Xiaomi rounded-corner flag in /product/etc/device_features/*.xml."""
+    """Disable Xiaomi rounded-corner and FOD flags in /product/etc/device_features/*.xml."""
     feat_dir = prod_dir / "etc" / "device_features"
     if not feat_dir.is_dir():
         return
-    old = '<bool name="support_round_corner">true</bool>'
-    new = '<bool name="support_round_corner">false</bool>'
+    replacements = [
+        ('<bool name="support_round_corner">true</bool>', '<bool name="support_round_corner">false</bool>', "support_round_corner"),
+        ('<integer name="fod_solution">3</integer>', '<integer name="fod_solution">0</integer>', "fod_solution"),
+    ]
     for xml_path in sorted(feat_dir.glob("*.xml")):
         if not xml_path.is_file():
             continue
         txt = xml_path.read_text(encoding="utf-8", errors="ignore")
-        if old in txt:
-            xml_path.write_text(txt.replace(old, new), encoding="utf-8")
-            logger.info(f"  [+] Disabled support_round_corner in /product/etc/device_features/{xml_path.name}")
+        updated = txt
+        changed = []
+        for old, new, label in replacements:
+            if old in updated:
+                updated = updated.replace(old, new)
+                changed.append(label)
+        if changed:
+            xml_path.write_text(updated, encoding="utf-8")
+            logger.info(f"  [+] Patched {', '.join(changed)} in /product/etc/device_features/{xml_path.name}")
 
 
 def _patch_usb_configfs_rc(sys_inner: Path, logger):

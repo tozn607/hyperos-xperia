@@ -95,9 +95,16 @@ on post-fs
     mount none /system/etc/apollo_empty /vendor/app/CneApp bind
     mount none /system/etc/apollo_empty /vendor/app/IWlanService bind
 
+on post-fs-data
+    setprop persist.vendor.sys.fp.vendor fpc
+
+on property:ro.persistent_properties.ready=true
+    setprop persist.vendor.sys.fp.vendor fpc
+
 on boot
     setprop vendor.audio.hw.aac.encoder false
     setprop qcom.hw.aac.encoder false
+    setprop persist.vendor.sys.fp.vendor fpc
 
 on property:sys.boot_completed=1
     start neva_apollo_compat

@@ -48,6 +48,9 @@
     "audio.offload.video=false",
     "ro.audio.ihaladaptervendorextension_enabled=false",
     "vendor.audio.hw.aac.encoder=false",
-    "qcom.hw.aac.encoder=false"
+    "qcom.hw.aac.encoder=false",
+    "# === APOLLO FINGERPRINT (REAR CAPACITIVE FPC) ===",
+    "ro.hardware.fp.fod=false",
+    "ro.hardware.fp.sideCap=false"
   ]
 }

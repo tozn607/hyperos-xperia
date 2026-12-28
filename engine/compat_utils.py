@@ -22,6 +22,7 @@ from engine.patch_utils import (
     drop_lines_containing,
     mark_service_updatable,
     patch_elf_symbol_ret0,
+    resolve_subpart_dir,
 )
 
 CORE_ELF_PATHS = [
@@ -54,16 +55,6 @@ CORE_ELF_PATHS = [
     "lib64/libstagefright.so",
     "lib64/libart.so",
 ]
-
-
-def _resolve_subpart_dir(sys_inner: Path, part: str) -> Path:
-    cand = sys_inner / part
-    if cand.is_dir() and not cand.is_symlink():
-        return cand
-    sar_cand = sys_inner.parent / part
-    if sar_cand.is_dir() and not sar_cand.is_symlink():
-        return sar_cand
-    return cand
 
 
 def audit_core_elfs(sys_inner: Path, target_sys_inner: Path, isa_level: str, soc_label: str, logger):
@@ -108,7 +99,7 @@ def preserve_32bit_runtime(sys_inner: Path, target_sys_inner: Path, device_label
     copied_32 = copy_tree_merge(target_sys_inner / "lib", sys_inner / "lib", overwrite=False)
     target_se_lib = target_sys_inner / "system_ext" / "lib"
     if target_se_lib.exists():
-        se_dir = _resolve_subpart_dir(sys_inner, "system_ext")
+        se_dir = resolve_subpart_dir(sys_inner, "system_ext")
         copied_32 += copy_tree_merge(target_se_lib, se_dir / "lib", overwrite=False)
     logger.info(f"  [+] Preserved {copied_32} 32-bit runtime libraries from {device_label} base")
 
@@ -125,7 +116,7 @@ def cleanup_apex_dup_libs_and_services(sys_inner: Path, logger):
     mark_service_updatable(sys_inner / "etc" / "init" / "surfaceflinger.rc", {"surfaceflinger"}, logger)
     mark_service_updatable(sys_inner / "etc" / "init" / "bootanim.rc", {"bootanim", "rbootanim"}, logger)
 
-    se_dir = _resolve_subpart_dir(sys_inner, "system_ext")
+    se_dir = resolve_subpart_dir(sys_inner, "system_ext")
     for dp in (sys_inner / "lib64" / "libdolphin.so", se_dir / "lib64" / "libdolphin.so"):
         if dp.exists():
             dp.unlink()
@@ -182,8 +173,8 @@ def resolve_and_validate_selinux_cil(
     strip_nlmsg_policycaps: bool = False,
 ) -> bool:
     """Clean conflicting SELinux contexts (Xperia + HyperOS/MysticGSI), resolve split CIL conflicts, and validate with secilc."""
-    se_dir = _resolve_subpart_dir(sys_inner, "system_ext")
-    prod_dir = _resolve_subpart_dir(sys_inner, "product")
+    se_dir = resolve_subpart_dir(sys_inner, "system_ext")
+    prod_dir = resolve_subpart_dir(sys_inner, "product")
 
     selinux_clean = [
         "ro.opengles.version",

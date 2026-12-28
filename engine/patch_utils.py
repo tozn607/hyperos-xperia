@@ -29,6 +29,17 @@ def resolve_sar_root(fs_dir: Path) -> Path:
     return base
 
 
+def resolve_subpart_dir(sys_inner: Path, part: str) -> Path:
+    """Resolve merged sub-partition dir at SAR root (/part) or legacy nested (/system/part)."""
+    sar_cand = sys_inner.parent / part
+    if sar_cand.is_dir() and not sar_cand.is_symlink():
+        return sar_cand
+    nested_cand = sys_inner / part
+    if nested_cand.is_dir() and not nested_cand.is_symlink():
+        return nested_cand
+    return sar_cand
+
+
 def resolve_target_sys_inner(target_fs_dir: Path) -> Path:
     for cand in (
         target_fs_dir / "system" / "system" / "system",

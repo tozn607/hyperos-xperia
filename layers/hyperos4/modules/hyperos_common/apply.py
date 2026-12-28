@@ -259,6 +259,41 @@ def _install_hyperos_display_overlays(sys_inner: Path, se_dir: Path, prod_dir: P
         <item>240</item>
         <item>255</item>
     </integer-array>
+    <!-- Nits-to-backlight spline required when vendor RRO omits it (e.g. apollo) -->
+    <integer-array name="config_screenBrightnessBacklight">
+        <item>0</item>
+        <item>1</item>
+        <item>10</item>
+        <item>20</item>
+        <item>35</item>
+        <item>55</item>
+        <item>80</item>
+        <item>110</item>
+        <item>135</item>
+        <item>160</item>
+        <item>185</item>
+        <item>205</item>
+        <item>225</item>
+        <item>240</item>
+        <item>255</item>
+    </integer-array>
+    <array name="config_screenBrightnessNits">
+        <item>0</item>
+        <item>2</item>
+        <item>7</item>
+        <item>13</item>
+        <item>27</item>
+        <item>43</item>
+        <item>97</item>
+        <item>133</item>
+        <item>157</item>
+        <item>200</item>
+        <item>343</item>
+        <item>450</item>
+        <item>520</item>
+        <item>570</item>
+        <item>600</item>
+    </array>
 </resources>
 """
     geometry_xml = """<?xml version="1.0" encoding="utf-8"?>

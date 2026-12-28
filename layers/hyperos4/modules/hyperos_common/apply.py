@@ -147,6 +147,36 @@ def _disable_incompatible_xiaomi_services(sar_root: Path, sys_inner: Path, logge
         logger.info("  [+] Stripped nonexistent /cust mount hooks from init.miui.cust.rc")
 
 
+def _patch_surfaceflinger_hwc23_config_group(sys_inner: Path, logger):
+    """Zero CONFIG_GROUP (attr 7) in HWComposer::getModesFromLegacyDisplayConfigs for HWC 2.3."""
+    sf_path = sys_inner / "system_ext" / "lib64" / "libsurfaceflinger.so"
+    if not sf_path.exists() or sf_path.is_symlink():
+        return
+    prefix = bytes.fromhex("e3008052ea0f00fde80b00f9")
+    suffix = bytes.fromhex("e02300b9")
+    mov_w0_wzr = bytes.fromhex("e0031f2a")
+    data = bytearray(sf_path.read_bytes())
+    if prefix + mov_w0_wzr + suffix in data:
+        logger.info("  [*] libsurfaceflinger.so HWC 2.3 CONFIG_GROUP already patched")
+        return
+    matches = []
+    start = 0
+    while True:
+        pos = data.find(prefix, start)
+        if pos == -1:
+            break
+        if pos + 20 <= len(data) and data[pos + 16 : pos + 20] == suffix and (data[pos + 15] & 0xFC) == 0x94:
+            matches.append(pos)
+        start = pos + 1
+    if len(matches) != 1:
+        logger.warn(f"  [!] libsurfaceflinger.so HWC 2.3 CONFIG_GROUP pattern matched {len(matches)} site(s); skipping")
+        return
+    pos = matches[0]
+    data[pos + 12 : pos + 16] = mov_w0_wzr
+    sf_path.write_bytes(data)
+    logger.info(f"  [+] Patched system_ext/lib64/libsurfaceflinger.so (HWC 2.3 CONFIG_GROUP -> 0 at 0x{pos + 12:x})")
+
+
 def _install_common_boot_script(sys_inner: Path, logger):
     bin_dir = sys_inner / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -198,6 +228,7 @@ def apply(context):
     patch_libdmabufheap(sys_inner, logger)
     patch_libcap_rust_cap_within_bound(sys_inner, logger)
     patch_ion_file_contexts(sys_inner, logger)
+    _patch_surfaceflinger_hwc23_config_group(sys_inner, logger)
 
     patch_jar_methods(
         sys_inner / "framework" / "services.jar",

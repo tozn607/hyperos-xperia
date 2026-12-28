@@ -20,6 +20,7 @@ from engine.compat_utils import (
     patch_libdmabufheap,
 )
 from engine.patch_utils import (
+    build_rro_overlay,
     disable_init_services,
     drop_lines_containing,
     install_boot_logger,
@@ -178,6 +179,93 @@ def _patch_surfaceflinger_hwc23_config_group(se_dir: Path, logger):
     logger.info(f"  [+] Patched system_ext/lib64/libsurfaceflinger.so (HWC 2.3 CONFIG_GROUP -> 0 at 0x{pos + 12:x})")
 
 
+def _install_hyperos_brightness_overlay(sys_inner: Path, prod_dir: Path, base_dir: Path, logger) -> bool:
+    """Install priority=1100 static RRO overriding Xiaomi 17 14-bit brightness back to 8-bit."""
+    dst_apk = prod_dir / "overlay" / "NevaHyperOSBrightnessOverlay.apk"
+    brightness_xml = """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Override Xiaomi 17 (pudding) 14-bit (0..16383) AospFrameworkResOverlay back to 8-bit (0..255) -->
+    <integer name="config_screenBrightnessSettingMaximum_hyper">255</integer>
+    <integer name="config_screenBrightnessSettingMinimum_hyper">1</integer>
+    <integer name="config_screenBrightnessSettingDefault_hyper">102</integer>
+    <integer name="config_screenBrightnessDim_hyper">10</integer>
+
+    <!-- -2.0 tells DisplayDeviceConfig to derive float constraints from device vendor RRO integer min/max/default -->
+    <item name="config_screenBrightnessSettingMinimumFloat" format="float" type="dimen">-2.0</item>
+    <item name="config_screenBrightnessSettingMaximumFloat" format="float" type="dimen">-2.0</item>
+    <item name="config_screenBrightnessSettingDefaultFloat" format="float" type="dimen">-2.0</item>
+    <item name="config_screenBrightnessDimFloat" format="float" type="dimen">0.05</item>
+
+    <!-- Stock 8-bit ramp rates (replacing Xiaomi 17 14-bit 4932/3946) -->
+    <integer name="config_brightness_ramp_rate_fast">180</integer>
+    <integer name="config_brightness_ramp_rate_slow">60</integer>
+    <item name="config_brightnessRampRateFast" format="float" type="dimen">0.705882</item>
+    <item name="config_brightnessRampRateSlow" format="float" type="dimen">0.232283</item>
+
+    <!-- 8-bit / 600-nit auto-brightness curve matching Xperia LCD (replacing Xiaomi 17 14-bit / 3500-nit OLED curve) -->
+    <integer-array name="config_autoBrightnessLevels">
+        <item>1</item>
+        <item>5</item>
+        <item>10</item>
+        <item>50</item>
+        <item>100</item>
+        <item>200</item>
+        <item>500</item>
+        <item>1000</item>
+        <item>3000</item>
+        <item>5000</item>
+        <item>10000</item>
+        <item>30000</item>
+    </integer-array>
+    <array name="config_autoBrightnessDisplayValuesNits">
+        <item>7</item>
+        <item>13</item>
+        <item>27</item>
+        <item>43</item>
+        <item>97</item>
+        <item>133</item>
+        <item>157</item>
+        <item>200</item>
+        <item>343</item>
+        <item>450</item>
+        <item>520</item>
+        <item>570</item>
+        <item>600</item>
+    </array>
+    <integer-array name="config_autoBrightnessLcdBacklightValues">
+        <item>10</item>
+        <item>20</item>
+        <item>35</item>
+        <item>55</item>
+        <item>80</item>
+        <item>110</item>
+        <item>135</item>
+        <item>160</item>
+        <item>185</item>
+        <item>205</item>
+        <item>225</item>
+        <item>240</item>
+        <item>255</item>
+    </integer-array>
+</resources>
+"""
+    ok = build_rro_overlay(
+        apk_out=dst_apk,
+        package_name="com.neva.hyperos.brightness.overlay",
+        target_package="android",
+        resource_files={"brightness_config.xml": brightness_xml},
+        sys_inner=sys_inner,
+        base_dir=base_dir,
+        logger=logger,
+        priority=1100,
+    )
+    if not ok:
+        logger.error("  [!] Failed to build NevaHyperOSBrightnessOverlay.apk")
+        return False
+    logger.info("  [+] Built & installed /product/overlay/NevaHyperOSBrightnessOverlay.apk (8-bit brightness scale, priority=1100)")
+    return True
+
+
 def _install_common_boot_script(sys_inner: Path, logger):
     bin_dir = sys_inner / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -209,6 +297,7 @@ echo 100 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null || true
 
 def apply(context):
     fs_dir = Path(context["fs_dir"])
+    base_dir = Path(context["base_dir"])
     target_fs_dir = Path(context["target_fs_dir"])
     config = context.get("config", {})
     logger = context["logger"]
@@ -232,6 +321,8 @@ def apply(context):
     patch_libcap_rust_cap_within_bound(sys_inner, logger)
     patch_ion_file_contexts(sys_inner, logger)
     _patch_surfaceflinger_hwc23_config_group(se_dir, logger)
+    if not _install_hyperos_brightness_overlay(sys_inner, prod_dir, base_dir, logger):
+        return False
 
     patch_jar_methods(
         sys_inner / "framework" / "services.jar",

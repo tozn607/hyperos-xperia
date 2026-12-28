@@ -19,6 +19,7 @@ from devices.apollo.modules.apollo_compat.linux49 import (
     _patch_libhwui_memfd_seal,
     _patch_libprocessgroup_setup,
     _patch_libui_gralloc2,
+    _patch_libutils_epoll_pwait2,
     _patch_metadata_tmpfs,
     _port_apollo_bpf_stack,
 )
@@ -172,6 +173,7 @@ def apply(context):
     # 6. Linux 4.9 runtime/kernel compat patches
     _patch_metadata_tmpfs(sys_inner, logger)
     _patch_libcutils_ashmem(sys_inner, logger)
+    _patch_libutils_epoll_pwait2(sys_inner, logger)
     _patch_libhwui_memfd_seal(sys_inner, logger)
     _patch_libprocessgroup_setup(sys_inner, logger)
     _patch_libui_gralloc2(sys_inner, logger)

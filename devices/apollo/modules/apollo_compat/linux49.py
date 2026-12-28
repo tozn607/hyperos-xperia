@@ -474,3 +474,174 @@ def _install_apollo_first_stage_init(sar_root: Path, sys_inner: Path, target_sys
                 )
 
     logger.info(f"  [+] Ported apollo first-stage init -> /system/xinit/init ({copied} libs, /init -> /system/xinit/init)")
+
+
+def _find_dynsym_elf(data: bytes, sym_name: str):
+    """Return (ei_class, st_val, file_offset, st_size) for a symbol in .dynsym, or None."""
+    if len(data) < 64 or data[:4] != b"\x7fELF":
+        return None
+    ei_class = data[4]
+    if ei_class == 2:
+        e_phoff, e_shoff = struct.unpack_from("<QQ", data, 32)
+        e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from("<HHHH", data, 54)
+        phdrs = [struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * e_phentsize) for i in range(e_phnum)]
+        shdrs = [struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+        for sh in shdrs:
+            if sh[1] != 11:  # SHT_DYNSYM
+                continue
+            strtab = shdrs[sh[6]]
+            strs = data[strtab[4] : strtab[4] + strtab[5]]
+            for off in range(sh[4], sh[4] + sh[5], sh[9]):
+                st_name, _, _, _, st_val, st_size = struct.unpack_from("<IBBHQQ", data, off)
+                if st_val == 0:
+                    continue
+                end = strs.find(b"\x00", st_name)
+                if end == -1:
+                    continue
+                if strs[st_name:end].decode("utf-8", "ignore") == sym_name:
+                    for p_type, _, p_off, p_vaddr, _, p_filesz, _, _ in phdrs:
+                        if p_type == 1 and p_vaddr <= st_val < p_vaddr + p_filesz:
+                            return (2, st_val, p_off + (st_val - p_vaddr), st_size)
+    elif ei_class == 1:
+        e_phoff, e_shoff = struct.unpack_from("<II", data, 28)
+        e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from("<HHHH", data, 42)
+        phdrs = [struct.unpack_from("<IIIIIIII", data, e_phoff + i * e_phentsize) for i in range(e_phnum)]
+        shdrs = [struct.unpack_from("<IIIIIIIIII", data, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+        for sh in shdrs:
+            if sh[1] != 11:  # SHT_DYNSYM
+                continue
+            strtab = shdrs[sh[6]]
+            strs = data[strtab[4] : strtab[4] + strtab[5]]
+            for off in range(sh[4], sh[4] + sh[5], sh[9]):
+                st_name, st_val, st_size, _, _, _ = struct.unpack_from("<IIIBBH", data, off)
+                if st_val == 0:
+                    continue
+                end = strs.find(b"\x00", st_name)
+                if end == -1:
+                    continue
+                if strs[st_name:end].decode("utf-8", "ignore") == sym_name:
+                    addr = st_val & ~1
+                    for p_type, p_off, p_vaddr, _, p_filesz, _, _, _ in phdrs:
+                        if p_type == 1 and p_vaddr <= addr < p_vaddr + p_filesz:
+                            return (1, st_val, p_off + (addr - p_vaddr), st_size)
+    return None
+
+
+def _patch_libutils_epoll_pwait2(sys_inner: Path, logger):
+    """Redirect Looper::pollInnerNs(timespec) to Looper::pollInner(int) in libutils.so for Linux 4.9.
+
+    Android 17's libutils.so calls epoll_pwait2 (Linux 5.11+) inside Looper::pollInnerNs,
+    which fails with ENOSYS on Linux 4.9 and causes RenderThread / GrallocUploadThread to
+    abort with 'RenderThread Looper POLL_ERROR!'.
+    """
+    src_sym = "_ZN7android6Looper11pollInnerNsE8timespec"
+    dst_sym = "_ZN7android6Looper9pollInnerEi"
+
+    stub64 = bytes.fromhex(
+        "5f2403d5"  # bti c
+        "3f0000f1"  # cmp x1, #0
+        "0b020054"  # b.lt +0x40 (mov w1, #-1)
+        "489d98d2"  # mov x8, #0xc4ea
+        "0804a0f2"  # movk x8, #0x20, lsl #16 (2147482)
+        "3f0008eb"  # cmp x1, x8
+        "cc010054"  # b.gt +0x38 (mov w1, #0x7fffffff)
+        "087d8052"  # mov w8, #1000
+        "287c089b"  # mul x8, x1, x8
+        "5f0000f1"  # cmp x2, #0
+        "e2b3829a"  # csel x2, xzr, x2, lt
+        "e94788d2"  # mov x9, #0x423f
+        "e901a0f2"  # movk x9, #0xf, lsl #16 (999999)
+        "4200098b"  # add x2, x2, x9
+        "29050091"  # add x9, x9, #1 (1000000)
+        "4208c99a"  # udiv x2, x2, x9
+        "0101028b"  # add x1, x8, x2
+        "04000014"  # b +0x10 (tail branch)
+        "01008012"  # mov w1, #-1
+        "02000014"  # b +0x8 (tail branch)
+        "0100b012"  # mov w1, #0x7fffffff
+    )
+    assert len(stub64) == 84
+
+    stub32 = bytes.fromhex(
+        "0029"      # cmp r1, #0
+        "1bdb"      # blt +0x36 (mov.w r1, #-1)
+        "4cf2ea43"  # movw r3, #0xc4ea
+        "c0f22003"  # movt r3, #0x20 (2147482)
+        "9942"      # cmp r1, r3
+        "19dc"      # bgt +0x32 (mvn r1, #0x80000000)
+        "40f2e833"  # movw r3, #1000
+        "01fb03f1"  # mul r1, r1, r3
+        "002a"      # cmp r2, #0
+        "b8bf"      # it lt
+        "0022"      # movlt r2, #0
+        "44f23f23"  # movw r3, #0x423f
+        "c0f20f03"  # movt r3, #0xf (999999)
+        "d218"      # adds r2, r2, r3
+        "4df68363"  # movw r3, #0xde83
+        "c4f21b33"  # movt r3, #0x431b (0x431bde83)
+        "a2fb0332"  # umull r3, r2, r2, r3
+        "920c"      # lsrs r2, r2, #18
+        "8918"      # adds r1, r1, r2
+        "00f006b8"  # b.w +0xc (tail branch)
+        "4ff0ff31"  # mov.w r1, #-1
+        "00f002b8"  # b.w +0x4 (tail branch)
+        "6ff00041"  # mvn r1, #0x80000000 (0x7fffffff)
+    )
+    assert len(stub32) == 72
+
+    prod_dir = resolve_subpart_dir(sys_inner, "product")
+    candidates = [
+        (sys_inner / "lib64" / "libutils.so", "lib64/libutils.so"),
+        (sys_inner / "lib" / "libutils.so", "lib/libutils.so"),
+        (prod_dir / "lib64" / "libutils.so", "product/lib64/libutils.so"),
+        (prod_dir / "lib" / "libutils.so", "product/lib/libutils.so"),
+    ]
+    for so_path, label in candidates:
+        if not so_path.exists() or so_path.is_symlink():
+            continue
+        data = bytearray(so_path.read_bytes())
+        if b"epoll_pwait2" not in data:
+            continue
+        src = _find_dynsym_elf(data, src_sym)
+        dst = _find_dynsym_elf(data, dst_sym)
+        if not src or not dst:
+            logger.warn(f"  [!] Missing Looper symbols in {label}; skipping epoll_pwait2 patch")
+            continue
+        ei_class, src_va, src_foff, src_sz = src
+        _, dst_va, _, _ = dst
+        if ei_class == 2:
+            if src_sz < len(stub64) + 4:
+                raise RuntimeError(f"{label}: pollInnerNs too small ({src_sz} bytes)")
+            branch_pc = src_va + len(stub64)
+            delta = dst_va - branch_pc
+            if delta % 4 != 0 or not (-0x8000000 <= delta < 0x8000000):
+                raise RuntimeError(f"{label}: pollInner branch out of range ({delta})")
+            tail = struct.pack("<I", 0x14000000 | ((delta >> 2) & 0x03FFFFFF))
+            patch = stub64 + tail
+        else:
+            if not (src_va & 1):
+                raise RuntimeError(f"{label}: expected Thumb-2 pollInnerNs (got {hex(src_va)})")
+            if src_sz < len(stub32) + 4:
+                raise RuntimeError(f"{label}: pollInnerNs too small ({src_sz} bytes)")
+            src_addr = src_va & ~1
+            dst_addr = dst_va & ~1
+            branch_pc = src_addr + len(stub32)
+            delta = dst_addr - (branch_pc + 4)
+            if delta % 2 != 0 or not (-0x1000000 <= delta < 0x1000000):
+                raise RuntimeError(f"{label}: Thumb-2 pollInner branch out of range ({delta})")
+            S = (delta >> 24) & 1
+            I1 = (delta >> 23) & 1
+            I2 = (delta >> 22) & 1
+            J1 = (~(I1 ^ S)) & 1
+            J2 = (~(I2 ^ S)) & 1
+            hw1 = 0xF000 | (S << 10) | ((delta >> 12) & 0x3FF)
+            hw2 = 0x9000 | (J1 << 13) | (J2 << 11) | ((delta >> 1) & 0x7FF)
+            tail = struct.pack("<HH", hw1, hw2)
+            patch = stub32 + tail
+
+        if data[src_foff : src_foff + len(patch)] == patch:
+            logger.info(f"  [*] {label} already redirects Looper::pollInnerNs -> pollInner")
+            continue
+        data[src_foff : src_foff + len(patch)] = patch
+        so_path.write_bytes(data)
+        logger.info(f"  [+] Patched {label}: Looper::pollInnerNs -> pollInner (Linux 4.9 epoll_pwait2 bypass)")

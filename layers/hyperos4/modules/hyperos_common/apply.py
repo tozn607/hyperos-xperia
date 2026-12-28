@@ -266,6 +266,21 @@ def _install_hyperos_brightness_overlay(sys_inner: Path, prod_dir: Path, base_di
     return True
 
 
+def _patch_usb_configfs_rc(sys_inner: Path, logger):
+    """Strip Xiaomi ro.boot.ramdump=disable guard from init.usb.configfs.rc mtp/mtp,adb triggers."""
+    usb_rc = sys_inner / "etc" / "init" / "hw" / "init.usb.configfs.rc"
+    if not usb_rc.exists() or usb_rc.is_symlink():
+        return
+    txt = usb_rc.read_text(encoding="utf-8", errors="ignore")
+    guard = " && property:ro.boot.ramdump=disable"
+    if guard not in txt:
+        logger.info("  [*] /system/etc/init/hw/init.usb.configfs.rc already has clean AOSP mtp/mtp,adb triggers")
+        return
+    updated = txt.replace(guard, "")
+    usb_rc.write_text(updated, encoding="utf-8")
+    logger.info("  [+] Restored AOSP mtp/mtp,adb triggers in /system/etc/init/hw/init.usb.configfs.rc")
+
+
 def _install_common_boot_script(sys_inner: Path, logger):
     bin_dir = sys_inner / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -314,6 +329,7 @@ def apply(context):
 
     _install_skip_mount_cfg(se_dir, logger)
     _strip_reboot_on_failure(sys_inner, logger)
+    _patch_usb_configfs_rc(sys_inner, logger)
     _disable_incompatible_xiaomi_services(sar_root, se_dir, prod_dir, logger)
     _patch_init_permissive(sys_inner, logger)
     _remove_known_crashers(sys_inner, se_dir, logger)

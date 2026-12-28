@@ -96,7 +96,7 @@ def apply(context):
         ])
 
     in_place_rules = [
-        (r"^persist\.sys\.usb\.config=.*$", "persist.sys.usb.config=adb,mtp"),
+        (r"^persist\.sys\.usb\.config=.*$", "persist.sys.usb.config=mtp,adb"),
         (r"^ro\.adb\.secure=.*$", "ro.adb.secure=0"),
         (r"^ro\.secure=.*$", "ro.secure=0"),
         (r"^ro\.debuggable=.*$", "ro.debuggable=1"),
